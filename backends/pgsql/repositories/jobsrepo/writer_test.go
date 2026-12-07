@@ -1,15 +1,17 @@
-package jobsrepo
+package jobsrepo_test
 
 import (
 	"context"
 	"database/sql"
-	pgsql "github.com/assurrussa/outbox/backends/pgsql"
 	"testing"
 	"time"
+
+	pgsql "github.com/assurrussa/outbox/backends/pgsql"
+	"github.com/assurrussa/outbox/backends/pgsql/repositories/jobsrepo"
 )
 
 func TestJobWriterRequiresExecutor(t *testing.T) {
-	w, err := NewJobWriter(pgsql.TableNames{Jobs: "media_jobs"})
+	w, err := jobsrepo.NewJobWriter(pgsql.TableNames{Jobs: "media_jobs"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -19,7 +21,7 @@ func TestJobWriterRequiresExecutor(t *testing.T) {
 }
 
 func TestJobWriterRejectsMissingRowHandle(t *testing.T) {
-	w, err := NewJobWriter(pgsql.TableNames{Jobs: "media_jobs"})
+	w, err := jobsrepo.NewJobWriter(pgsql.TableNames{Jobs: "media_jobs"})
 	if err != nil {
 		t.Fatal(err)
 	}

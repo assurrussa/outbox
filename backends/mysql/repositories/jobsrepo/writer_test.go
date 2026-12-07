@@ -1,15 +1,18 @@
-package jobsrepo
+package jobsrepo_test
 
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/assurrussa/outbox/backends/mysql/repositories/jobsrepo"
 )
 
 func TestJobWriterRequiresExecutor(t *testing.T) {
-	w, err := NewJobWriter("media_jobs")
+	w, err := jobsrepo.NewJobWriter("media_jobs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -19,7 +22,7 @@ func TestJobWriterRequiresExecutor(t *testing.T) {
 }
 
 func TestJobWriterUsesConfiguredTransactionExecutor(t *testing.T) {
-	w, err := NewJobWriter("media_jobs")
+	w, err := jobsrepo.NewJobWriter("media_jobs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +33,7 @@ func TestJobWriterUsesConfiguredTransactionExecutor(t *testing.T) {
 			args[2] != "media.finish" || args[4] != "payload" {
 			t.Fatalf("unexpected stage call: %s %#v", stmt, args)
 		}
-		return nil, nil
+		return driver.RowsAffected(1), nil
 	}
 	if _, err := w.Put(t.Context(), exec, "media.finish", "payload", time.Now()); err != nil || !called {
 		t.Fatalf("execution=%t, error=%v", called, err)

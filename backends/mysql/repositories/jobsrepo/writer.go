@@ -31,14 +31,20 @@ func NewJobWriter(table string) (*JobWriter, error) {
 
 // Put stages one job using ExecContext from the active transaction, not the
 // pool. The returned ID is provisional until the transaction commits.
-func (w *JobWriter) Put(ctx context.Context, exec func(context.Context, string, ...any) (sql.Result, error), name, payload string, availableAt time.Time) (coreoutbox.JobID, error) {
+func (w *JobWriter) Put(
+	ctx context.Context, exec func(context.Context, string, ...any) (sql.Result, error),
+	name, payload string, availableAt time.Time,
+) (coreoutbox.JobID, error) {
 	if w == nil || w.table == "" || exec == nil {
 		return types.JobIDNil, errors.New("outbox: transaction executor and jobs table required")
 	}
 	return stageJob(ctx, w.table, exec, name, coreoutbox.DefaultSchemaVersion, payload, availableAt)
 }
 
-func stageJob(ctx context.Context, table string, exec func(context.Context, string, ...any) (sql.Result, error), name string, schemaVersion coreoutbox.SchemaVersion, payload string, availableAt time.Time) (types.JobID, error) {
+func stageJob(
+	ctx context.Context, table string, exec func(context.Context, string, ...any) (sql.Result, error),
+	name string, schemaVersion coreoutbox.SchemaVersion, payload string, availableAt time.Time,
+) (types.JobID, error) {
 	capability := coreoutbox.JobCapability{Name: name, SchemaVersion: schemaVersion}
 	if err := capability.Validate(); err != nil {
 		return types.JobIDNil, fmt.Errorf("validate capability: %w", err)

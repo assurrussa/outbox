@@ -31,7 +31,9 @@ func NewJobWriter(names pgsql.TableNames) (*JobWriter, error) {
 
 // Put stages one job using QueryRowContext from the active transaction, not the
 // pool. The returned ID is provisional until the transaction commits.
-func (w *JobWriter) Put(ctx context.Context, queryRow func(context.Context, string, ...any) *sql.Row, name, payload string, availableAt time.Time) (coreoutbox.JobID, error) {
+func (w *JobWriter) Put(
+	ctx context.Context, queryRow func(context.Context, string, ...any) *sql.Row, name, payload string, availableAt time.Time,
+) (coreoutbox.JobID, error) {
 	if w == nil || w.names.Jobs == "" || queryRow == nil {
 		return types.JobIDNil, errors.New("outbox: transaction executor and jobs table required")
 	}
@@ -54,7 +56,9 @@ func (w *JobWriter) Put(ctx context.Context, queryRow func(context.Context, stri
 	return id, nil
 }
 
-func versionedJob(name string, schemaVersion coreoutbox.SchemaVersion, payload string, availableAt time.Time) (models.Job, error) {
+func versionedJob(
+	name string, schemaVersion coreoutbox.SchemaVersion, payload string, availableAt time.Time,
+) (models.Job, error) {
 	capability := coreoutbox.JobCapability{Name: name, SchemaVersion: schemaVersion}
 	if err := capability.Validate(); err != nil {
 		return models.Job{}, fmt.Errorf("validate capability: %w", err)
@@ -95,5 +99,4 @@ func jobInsert(names pgsql.TableNames, job models.Job) squirrel.InsertBuilder {
 			columnAvailableAt:   job.AvailableAt,
 			"created_at":        job.CreatedAt,
 		})
-
 }
