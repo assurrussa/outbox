@@ -13,9 +13,9 @@ import (
 	"github.com/assurrussa/outbox/outbox"
 	"github.com/assurrussa/outbox/shared/types"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/assurrussa/outbox/backends/pgsql"
+	"github.com/assurrussa/outbox/backends/pgsql/internal/tables"
 	"github.com/assurrussa/outbox/backends/pgsql/repositories/jobsrepo"
 	"github.com/assurrussa/outbox/backends/pgsql/storage"
 	"github.com/assurrussa/outbox/backends/pgsql/storage/transaction"
@@ -92,21 +92,31 @@ type Result struct {
 
 // Replayer stages ordinary jobs in one borrowed PostgreSQL database/schema.
 type Replayer struct {
-	db   storage.DBEngine
-	jobs *jobsrepo.Repo
+	db    storage.DBEngine
+	jobs  *jobsrepo.Repo
+	names pgsql.TableNames
 }
 
 // New borrows the client; the caller retains its lifetime and schema ownership.
 // Apply the backend's embedded migrations before using replay.
 func New(client pgsql.Client) (*Replayer, error) {
+	return NewWithTableNames(client, pgsql.TableNames{})
+}
+
+// NewWithTableNames uses the chosen Outbox layout for both staging and replay provenance.
+func NewWithTableNames(client pgsql.Client, names pgsql.TableNames) (*Replayer, error) {
 	if client == nil || client.DB() == nil {
 		return nil, ErrNotConfigured
 	}
-	jobs, err := jobsrepo.New(jobsrepo.NewOptions(client))
+	names, err := pgsql.ResolveTableNames(names)
+	if err != nil {
+		return nil, err
+	}
+	jobs, err := jobsrepo.New(jobsrepo.NewOptions(client).WithTableNames(names))
 	if err != nil {
 		return nil, fmt.Errorf("replay jobs repository: %w", err)
 	}
-	return &Replayer{db: client.DB(), jobs: jobs}, nil
+	return &Replayer{db: client.DB(), jobs: jobs, names: names}, nil
 }
 
 // Replay copies the exact payload/capability/queue into fresh, unleased work.
@@ -184,11 +194,11 @@ func (r *Replayer) replay(ctx context.Context, request Request, admit Admission)
 		return Result{}, ErrRequestConflict
 	}
 	var active bool
-	err = r.db.QueryRow(ctx, "replay.active", `select exists (
+	err = r.db.QueryRow(ctx, "replay.active", tables.SQL(r.names, `select exists (
 		select 1 from jobs where id=$1 or id in (
 			select job_id from outbox_job_replays where failed_job_id=$2
 		)
-	)`, source.OriginalJobID, source.FailedJobID).Scan(&active)
+	)`), source.OriginalJobID, source.FailedJobID).Scan(&active)
 	if err != nil {
 		return Result{}, fmt.Errorf("check active source: %w", err)
 	}
@@ -227,10 +237,10 @@ func validateSource(source Source) error {
 
 func (r *Replayer) lockSource(ctx context.Context, id JobID) (Source, error) {
 	var source Source
-	err := r.db.QueryRow(ctx, "replay.source", `select
+	err := r.db.QueryRow(ctx, "replay.source", tables.SQL(r.names, `select
 		f.id, f.job_id, f.name, f.schema_version, f.payload, f.queue,
 		coalesce((select deduplication_key from outbox_job_idempotency_keys where job_id=f.job_id), '')
-		from jobs_failed f where f.id=$1 for update of f`, id).Scan(
+		from jobs_failed f where f.id=$1 for update of f`), id).Scan(
 		&source.FailedJobID, &source.OriginalJobID, &source.Capability.Name,
 		&source.Capability.SchemaVersion, &source.Payload, &source.Queue, &source.OriginalDeduplicationKey,
 	)
@@ -253,7 +263,7 @@ func (r *Replayer) stage(ctx context.Context, id RequestID, source Source, key s
 	if err != nil {
 		return Result{}, fmt.Errorf("stage job: %w", err)
 	}
-	tag, err := r.db.Exec(ctx, "replay.queue", "update jobs set queue=$1 where id=$2", source.Queue, job.JobID)
+	tag, err := r.db.Exec(ctx, "replay.queue", tables.SQL(r.names, "update jobs set queue=$1 where id=$2"), source.Queue, job.JobID)
 	if err != nil {
 		return Result{}, fmt.Errorf("copy queue: %w", err)
 	}
@@ -261,16 +271,15 @@ func (r *Replayer) stage(ctx context.Context, id RequestID, source Source, key s
 		return Result{}, ErrRequestConflict
 	}
 	var createdAt time.Time
-	err = r.db.QueryRow(ctx, "replay.record", `insert into outbox_job_replays (
+	err = r.db.QueryRow(ctx, "replay.record", tables.SQL(r.names, `insert into outbox_job_replays (
 		request_id, failed_job_id, source_job_id, job_id, business_key, queue,
 		name, schema_version, payload, original_deduplication_key
-	) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning created_at`,
+	) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) on conflict (request_id) do nothing returning created_at`),
 		id, source.FailedJobID, source.OriginalJobID, job.JobID, key, source.Queue,
 		source.Capability.Name, source.Capability.SchemaVersion, source.Payload, source.OriginalDeduplicationKey,
 	).Scan(&createdAt)
 	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "outbox_job_replays_pkey" {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return Result{}, errors.Join(ErrRequestConflict, err)
 		}
 		return Result{}, fmt.Errorf("retain replay provenance: %w", err)
@@ -304,10 +313,10 @@ func (r *Replayer) record(ctx context.Context, column string, id any) (Record, e
 	var record Record
 	// column is selected only by fixed internal callers; failed_job_id selects
 	// a prior snapshot, all of which share the guarded operation/business key.
-	err := r.db.QueryRow(ctx, "replay.lookup", `select
+	err := r.db.QueryRow(ctx, "replay.lookup", tables.SQL(r.names, `select
 		request_id, job_id, failed_job_id, source_job_id, business_key, queue,
 		name, schema_version, payload, original_deduplication_key, created_at
-		from outbox_job_replays where `+column+`=$1 limit 1`, id).Scan(
+		from outbox_job_replays where `+column+`=$1 limit 1`), id).Scan(
 		&record.RequestID, &record.JobID, &record.Source.FailedJobID, &record.Source.OriginalJobID,
 		&record.BusinessKey, &record.Source.Queue, &record.Source.Capability.Name,
 		&record.Source.Capability.SchemaVersion, &record.Source.Payload,

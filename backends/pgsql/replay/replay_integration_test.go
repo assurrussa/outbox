@@ -21,8 +21,10 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
 
+	pgsql "github.com/assurrussa/outbox/backends/pgsql"
 	"github.com/assurrussa/outbox/backends/pgsql/migrator"
 	"github.com/assurrussa/outbox/backends/pgsql/replay"
+	"github.com/assurrussa/outbox/backends/pgsql/repositories/jobsfailedrepo"
 	"github.com/assurrussa/outbox/backends/pgsql/repositories/jobsrepo"
 	"github.com/assurrussa/outbox/backends/pgsql/storage"
 	"github.com/assurrussa/outbox/backends/pgsql/storage/pgsqlclient"
@@ -37,6 +39,10 @@ type replayFixture struct {
 }
 
 func openReplayFixture(t *testing.T) replayFixture {
+	return openReplayFixtureWithNames(t, pgsql.TableNames{})
+}
+
+func openReplayFixtureWithNames(t *testing.T, names pgsql.TableNames) replayFixture {
 	t.Helper()
 	dsn := os.Getenv("OUTBOX_PG_DSN")
 	if dsn == "" {
@@ -68,10 +74,16 @@ func openReplayFixture(t *testing.T) replayFixture {
 	db := stdlib.OpenDBFromPool(pool)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	require.NoError(t, migrator.RunEmbedded(ctx, db, logger.Discard(), migrator.WithCommand("up")))
+	if names != (pgsql.TableNames{}) {
+		// Preserve the default layout in the same schema to detect cross-writes.
+		for range 2 {
+			require.NoError(t, migrator.ApplyEmbeddedLayout(ctx, db, names, "named_outbox_versions"))
+		}
+	}
 	client := borrowedClient{engine: pgsqlclient.NewDBEngine(pool, "test", logger.Discard())}
-	r, err := replay.New(client)
+	r, err := replay.NewWithTableNames(client, names)
 	require.NoError(t, err)
-	jobs, err := jobsrepo.New(jobsrepo.NewOptions(client))
+	jobs, err := jobsrepo.New(jobsrepo.NewOptions(client).WithTableNames(names))
 	require.NoError(t, err)
 	return replayFixture{pool: pool, sqlDB: db, client: client, replayer: r, jobs: jobs}
 }
@@ -475,4 +487,67 @@ func (t commitFaultTx) Commit(ctx context.Context) error {
 		}
 	}
 	return errCommitFault
+}
+
+func TestPostgreSQLCustomTableLayout(t *testing.T) {
+	names := pgsql.TableNames{Jobs: "media_pending", FailedJobs: "media_dead", Idempotency: "media_keys", Replays: "media_replays"}
+	f := openReplayFixtureWithNames(t, names)
+	ctx := t.Context()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	tx, err := f.sqlDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	putter, err := jobsrepo.NewSQLTxPutterWithTableNames(tx, names)
+	require.NoError(t, err)
+	job, err := putter.PutVersionedUnique(ctx, "media.atomic", "media.ready", 1, "body", at)
+	require.NoError(t, err)
+	require.True(t, job.Created)
+	require.NoError(t, tx.Commit())
+	repeat, err := f.jobs.CreateJobVersionedUniqueResult(ctx, "media.atomic", "media.ready", 1, "body", at)
+	require.NoError(t, err)
+	require.False(t, repeat.Created)
+	require.Equal(t, job.JobID, repeat.JobID)
+
+	token := types.NewLeaseToken()
+	claimed, err := f.jobs.FindAndReserveJobsForCapabilities(ctx, at.Add(time.Second), at.Add(time.Minute),
+		token, []outbox.JobCapability{{Name: "media.ready", SchemaVersion: 1}}, 1)
+	require.NoError(t, err)
+	require.Len(t, claimed, 1)
+	require.Equal(t, job.JobID, claimed[0].ID)
+	affected, err := f.jobs.DeleteJobWithLease(ctx, job.JobID, token, at.Add(time.Second))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, affected)
+	failed, err := jobsfailedrepo.New(jobsfailedrepo.NewOptions(f.client).WithTableNames(names))
+	require.NoError(t, err)
+	failedID, err := failed.CreateFailedJobVersioned(ctx, job.JobID, "media.ready", 1, "body", "diagnostic")
+	require.NoError(t, err)
+	request := replay.Request{RequestID: replay.NewRequestID(), FailedJobID: failedID}
+	admit := func(_ context.Context, s replay.Source) (string, error) {
+		require.Equal(t, "media.atomic", s.OriginalDeduplicationKey)
+		return "media.effect", nil
+	}
+	result, err := f.replayer.Replay(ctx, request, admit)
+	require.NoError(t, err)
+	require.True(t, result.Created)
+	replayed, err := f.replayer.ByRequestID(ctx, request.RequestID)
+	require.NoError(t, err)
+	require.Equal(t, result.Record.JobID, replayed.JobID)
+	stats, err := f.jobs.GetQueueStats(ctx, time.Now())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, stats.Total)
+	for _, table := range []string{"jobs", "jobs_failed", "outbox_job_idempotency_keys", "outbox_job_replays"} {
+		var n int
+		require.NoError(t, f.sqlDB.QueryRowContext(ctx, "select count(*) from "+table).Scan(&n))
+		require.Zero(t, n, table)
+	}
+	require.ErrorContains(t, migrator.ApplyEmbeddedLayout(ctx, f.sqlDB, names, "another_ledger"), "already exists")
+	require.NoError(t, migrator.ApplyEmbeddedLayout(ctx, f.sqlDB, names, "named_outbox_versions"))
+	wrong := names
+	wrong.Jobs = "jobs"
+	require.ErrorContains(t, migrator.ApplyEmbeddedLayout(ctx, f.sqlDB, wrong, "named_outbox_versions"), "belongs to a different")
+	config := f.pool.Config().ConnConfig.Copy()
+	config.RuntimeParams["search_path"] += ",public"
+	multiple := stdlib.OpenDB(*config)
+	defer multiple.Close()
+	require.ErrorContains(t, migrator.ApplyEmbeddedLayout(ctx, multiple, names, "named_outbox_versions"), "exactly one explicit schema")
 }
