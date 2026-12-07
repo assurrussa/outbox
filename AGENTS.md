@@ -215,3 +215,11 @@ the original request.
 - Do not edit `.env`, generated coverage files, `tmp/`, or local IDE files.
 - Before broad release claims, run the relevant Make targets or document exactly
   which checks were not run.
+
+## Host-owned transactions
+
+- A host such as Laravel Go can stage a job on its own active write transaction.
+- Reuse the existing SQL and configured table layout, without importing Laravel,
+  starting a second pool, or changing the worker and standalone entry points.
+- Verify commit, rollback, namespace isolation, and the existing worker on all
+  three SQL engines before reporting readiness.

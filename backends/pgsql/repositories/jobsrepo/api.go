@@ -41,23 +41,11 @@ func (r *Repo) CreateJobVersioned(
 	payload string,
 	availableAt time.Time,
 ) (types.JobID, error) {
-	capability := coreoutbox.JobCapability{Name: name, SchemaVersion: schemaVersion}
-	if err := capability.Validate(); err != nil {
-		return types.JobIDNil, fmt.Errorf("validate capability: %w", err)
+	job, err := versionedJob(name, schemaVersion, payload, availableAt)
+	if err != nil {
+		return types.JobIDNil, err
 	}
-
-	return r.Create(ctx, models.Job{
-		ID:            types.NewJobID(),
-		Queue:         columnQueue,
-		Name:          name,
-		SchemaVersion: schemaVersion,
-		Payload:       payload,
-		Attempts:      0,
-		ReservedAt:    sql.NullTime{},
-		LeaseToken:    types.LeaseTokenNil,
-		AvailableAt:   availableAt.UTC(),
-		CreatedAt:     time.Now().UTC(),
-	})
+	return r.Create(ctx, job)
 }
 
 func (r *Repo) CreateJobVersionedUnique(
@@ -245,26 +233,7 @@ func (r *Repo) PruneJobIdempotencyKeys(
 func (r *Repo) Create(ctx context.Context, job models.Job) (types.JobID, error) {
 	const op = "jobs.repo.Create"
 
-	if job.SchemaVersion <= 0 {
-		job.SchemaVersion = coreoutbox.DefaultSchemaVersion
-	}
-
-	builder := querybuilder.BuilderDollar().
-		Insert(tables.SQL(r.tables, tableName)).
-		Suffix("RETURNING id").
-		SetMap(querybuilder.Eq{
-			"id":                job.ID,
-			columnQueue:         job.Queue,
-			"name":              job.Name,
-			"schema_version":    job.SchemaVersion,
-			"payload":           job.Payload,
-			"attempts":          job.Attempts,
-			columnReservedAt:    job.ReservedAt,
-			columnLeaseToken:    job.LeaseToken,
-			"deduplication_key": job.DeduplicationKey,
-			columnAvailableAt:   job.AvailableAt,
-			"created_at":        job.CreatedAt,
-		})
+	builder := jobInsert(r.tables, job)
 
 	var lastID types.JobID
 	if err := r.pgsql.DB().Getx(ctx, op, &lastID, builder); err != nil {

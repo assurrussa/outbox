@@ -167,3 +167,11 @@ historical/custom data. Repository-generated IDs already satisfy this contract.
 
 The new listing orders by `LOWER(id)`. A custom index on raw text IDs may not
 satisfy that normalized ordering; inspect the query plan for large listings.
+
+### Stage a normal job inside a host-owned transaction
+
+Use `jobsrepo.NewJobWriter` with the table configuration used by your worker.
+Pass the active writer transaction's `ExecContext` method to `Put`.
+Do not pass a pool or bind an unrelated connection. The writer does not begin,
+commit or roll back the transaction. The result is provisional until the host
+successfully commits its business change and job together.

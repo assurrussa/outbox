@@ -40,23 +40,7 @@ func (r *Repo) CreateJobVersioned(
 	payload string,
 	availableAt time.Time,
 ) (types.JobID, error) {
-	capability := coreoutbox.JobCapability{Name: name, SchemaVersion: schemaVersion}
-	if err := capability.Validate(); err != nil {
-		return types.JobIDNil, fmt.Errorf("validate capability: %w", err)
-	}
-	id := types.NewJobID()
-	query := sharedstrings.Concate(`INSERT INTO %s (
-		id, queue, name, schema_version, payload, attempts, reserved_at,
-		lease_token, deduplication_key, available_at, created_at
-	) VALUES (?, ?, ?, ?, ?, 0, NULL, ?, NULL, ?, ?);`, r.tableName)
-	if _, err := r.executor(ctx).ExecContext(
-		ctx, query, id, defaultQueue, name, schemaVersion, payload, types.LeaseTokenNil,
-		availableAt.UTC().UnixMilli(), time.Now().UTC().UnixMilli(),
-	); err != nil {
-		return types.JobIDNil, err
-	}
-
-	return id, nil
+	return stageJob(ctx, r.tableName, r.executor(ctx).ExecContext, name, schemaVersion, payload, availableAt)
 }
 
 func (r *Repo) FindAndReserveJobsForCapabilities(

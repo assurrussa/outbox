@@ -206,3 +206,11 @@ queue ACK, then reopens both SQLite files and reconciles backlog recovery.
 It runs in `make test-integration-sqlite`. This bounded correctness test does
 not establish power-loss durability, large-fanout capacity or exactly-once
 arbitrary external effects.
+
+### Stage a normal job inside a host-owned transaction
+
+Use `jobsrepo.NewJobWriter` with the table configuration used by your worker.
+Pass the active writer transaction's `ExecContext` method to `Put`.
+Do not pass a pool or bind an unrelated connection. The writer does not begin,
+commit or roll back the transaction. The result is provisional until the host
+successfully commits its business change and job together.
