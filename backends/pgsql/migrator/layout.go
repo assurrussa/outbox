@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -22,7 +23,10 @@ import (
 
 var (
 	ledgerName   = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
-	schemaObject = regexp.MustCompile(`\b(?:jobs_(?:queue_index|available_at_index|schema_version_positive|capability_claim_index|deduplication_key_unique)|jobs_failed_(?:uuid_unique|queue_index|schema_version_positive)|outbox_job_idempotency_keys_created_at_index|outbox_job_replays_failed_job_index)\b`)
+	schemaObject = regexp.MustCompile(`\b(?:` +
+		`jobs_(?:queue_index|available_at_index|schema_version_positive|capability_claim_index|deduplication_key_unique)|` +
+		`jobs_failed_(?:uuid_unique|queue_index|schema_version_positive)|` +
+		`outbox_job_idempotency_keys_created_at_index|outbox_job_replays_failed_job_index)\b`)
 )
 
 // ApplyEmbeddedLayout applies the embedded PostgreSQL migrations with explicitly
@@ -52,7 +56,8 @@ func ApplyEmbeddedLayout(ctx context.Context, db *sql.DB, selection pgsql.TableN
 	}
 	var schema string
 	var schemas int
-	if err := db.QueryRowContext(ctx, "select current_schema(), cardinality(current_schemas(false))").Scan(&schema, &schemas); err != nil {
+	const schemaSQL = "select current_schema(), cardinality(current_schemas(false))"
+	if err := db.QueryRowContext(ctx, schemaSQL).Scan(&schema, &schemas); err != nil {
 		return fmt.Errorf("resolve PostgreSQL Outbox schema: %w", err)
 	}
 	if schemas != 1 {
@@ -60,7 +65,8 @@ func ApplyEmbeddedLayout(ctx context.Context, db *sql.DB, selection pgsql.TableN
 	}
 	exists := func(name string) (bool, error) {
 		var result bool
-		err := db.QueryRowContext(ctx, "select to_regclass(format('%I.%I', $1::text, $2::text)) is not null", schema, name).Scan(&result)
+		const existsSQL = "select to_regclass(format('%I.%I', $1::text, $2::text)) is not null"
+		err := db.QueryRowContext(ctx, existsSQL, schema, name).Scan(&result)
 		return result, err
 	}
 	hasLedger, err := exists(ledger)
@@ -68,14 +74,8 @@ func ApplyEmbeddedLayout(ctx context.Context, db *sql.DB, selection pgsql.TableN
 		return err
 	}
 	if !hasLedger {
-		for _, name := range namesList {
-			occupied, err := exists(name)
-			if err != nil {
-				return err
-			}
-			if occupied {
-				return fmt.Errorf("PostgreSQL Outbox table %q already exists without its migration ledger %q", name, ledger)
-			}
+		if err := requireLayoutTables(namesList, ledger, false, exists); err != nil {
+			return err
 		}
 	}
 	if names != defaults || ledger != goose.DefaultTablename {
@@ -87,19 +87,28 @@ func ApplyEmbeddedLayout(ctx context.Context, db *sql.DB, selection pgsql.TableN
 	if names != defaults {
 		source = layoutFS{source: source, names: names}
 	}
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, source, goose.WithTableName(ledger), goose.WithDisableGlobalRegistry(true))
+	provider, err := goose.NewProvider(
+		goose.DialectPostgres, db, source, goose.WithTableName(ledger), goose.WithDisableGlobalRegistry(true),
+	)
 	if err != nil {
 		return err
 	}
 	if _, err := provider.Up(ctx); err != nil {
 		return err
 	}
-	for _, name := range namesList {
+	return requireLayoutTables(namesList, ledger, true, exists)
+}
+
+func requireLayoutTables(names []string, ledger string, wantPresent bool, exists func(string) (bool, error)) error {
+	for _, name := range names {
 		present, err := exists(name)
 		if err != nil {
 			return err
 		}
-		if !present {
+		if present && !wantPresent {
+			return fmt.Errorf("PostgreSQL Outbox table %q already exists without its migration ledger %q", name, ledger)
+		}
+		if !present && wantPresent {
 			return fmt.Errorf("migration ledger %q does not match PostgreSQL Outbox table %q", ledger, name)
 		}
 	}
@@ -109,7 +118,10 @@ func ApplyEmbeddedLayout(ctx context.Context, db *sql.DB, selection pgsql.TableN
 // bindLayout records a pending layout before applying Goose migrations so an
 // interrupted upgrade can be retried, and prevents reusing a version history
 // for different names even if all the new targets already exist.
-func bindLayout(ctx context.Context, db *sql.DB, schema, ledger string, names pgsql.TableNames, hasLedger bool, exists func(string) (bool, error)) error {
+func bindLayout(
+	ctx context.Context, db *sql.DB, schema, ledger string, names pgsql.TableNames,
+	hasLedger bool, exists func(string) (bool, error),
+) error {
 	key := sha256.Sum256([]byte(ledger))
 	meta := fmt.Sprintf("outbox_layout_%x", key[:12])
 	found, err := exists(meta)
@@ -124,7 +136,7 @@ func bindLayout(ctx context.Context, db *sql.DB, schema, ledger string, names pg
 	}
 	table := pgx.Identifier{schema, meta}.Sanitize()
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%+v", names)))
-	want := fmt.Sprintf("%x", sum)
+	want := hex.EncodeToString(sum[:])
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -135,7 +147,10 @@ func bindLayout(ctx context.Context, db *sql.DB, schema, ledger string, names pg
 			" (id smallint primary key check (id = 1), layout text not null)"); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "insert into "+table+" (id, layout) values (1, $1) on conflict do nothing", want); err != nil {
+		// Identifiers cannot be SQL parameters; pgx sanitizes the schema and derived table above.
+		//nolint:gosec // Only the quoted identifier is concatenated; the layout remains a SQL parameter.
+		insert := "insert into " + table + " (id, layout) values (1, $1) on conflict do nothing"
+		if _, err := tx.ExecContext(ctx, insert, want); err != nil {
 			return err
 		}
 	}
