@@ -86,7 +86,7 @@ func ApplyEmbeddedLayout(ctx context.Context, db *sql.DB, selection pgsql.TableN
 	if names != defaults {
 		source = layoutFS{source: source, names: names}
 	}
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, source, goose.WithTableName(ledger))
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, source, goose.WithTableName(ledger), goose.WithDisableGlobalRegistry(true))
 	if err != nil {
 		return err
 	}

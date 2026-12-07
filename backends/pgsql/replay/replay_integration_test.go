@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 
 	pgsql "github.com/assurrussa/outbox/backends/pgsql"
@@ -550,4 +551,22 @@ func TestPostgreSQLCustomTableLayout(t *testing.T) {
 	multiple := stdlib.OpenDB(*config)
 	defer multiple.Close()
 	require.ErrorContains(t, migrator.ApplyEmbeddedLayout(ctx, multiple, names, "named_outbox_versions"), "exactly one explicit schema")
+
+	var hostCalls int
+	const hostVersion = 20261207171000
+	goose.AddNamedMigrationContext("20261207171000_host_only.go", func(context.Context, *sql.Tx) error {
+		hostCalls++
+		return nil
+	}, nil)
+	defer goose.ResetGlobalMigrations()
+	require.NoError(t, migrator.ApplyEmbeddedLayout(ctx, f.sqlDB, names, "named_outbox_versions"))
+	require.Zero(t, hostCalls, "Outbox must not run host migrations")
+	var count int
+	require.NoError(t, f.sqlDB.QueryRowContext(ctx, "select count(*) from named_outbox_versions where version_id=$1", hostVersion).Scan(&count))
+	require.Zero(t, count, "Outbox must not track the host version")
+	host, err := goose.NewProvider(goose.DialectPostgres, f.sqlDB, nil, goose.WithTableName("host_only_versions"))
+	require.NoError(t, err)
+	_, err = host.Up(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, hostCalls)
 }
