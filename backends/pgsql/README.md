@@ -232,3 +232,11 @@ both the runtime and the migration pool. Run migrations as a serialized deployme
 The configurable migrator records the layout and does not attach to existing
 unmanaged tables, rename relations, or migrate data from a different layout.
 The legacy migration and runtime entry points keep their existing defaults.
+
+### Stage a normal job inside a host-owned transaction
+
+Use `jobsrepo.NewJobWriter` with the table configuration used by your worker.
+Pass the active writer transaction's `QueryRowContext` method to `Put`.
+Do not pass a pool or bind an unrelated connection. The writer does not begin,
+commit or roll back the transaction. The result is provisional until the host
+successfully commits its business change and job together.

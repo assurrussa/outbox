@@ -21,7 +21,10 @@ func ResolveTableNames(names TableNames) (TableNames, error) {
 	fields := []*string{&names.Jobs, &names.FailedJobs, &names.Idempotency, &names.Replays}
 	defaults := []string{tableNames.Jobs, tableNames.FailedJobs, tableNames.Idempotency, tableNames.Replays}
 	seen := make(map[string]bool, len(fields))
-	for _, reserved := range []string{"input", "key_row", "key_rows", "inserted_job", "inserted_jobs", "candidates", "ranked", "selected", "updated", "requested", "owned", "deleted", "excluded", "registry", "j", "f"} {
+	for _, reserved := range []string{
+		"input", "key_row", "key_rows", "inserted_job", "inserted_jobs", "candidates",
+		"ranked", "selected", "updated", "requested", "owned", "deleted", "excluded", "registry", "j", "f",
+	} {
 		seen[reserved] = true
 	}
 	for i, field := range fields {

@@ -178,7 +178,7 @@ func TestSingleJobTimeoutDoesNotAck(t *testing.T) {
 
 		svc.BeginDrain()
 		cancelRun()
-		<-runErrCh
+		require.NoError(t, <-runErrCh)
 
 		failed := repo.Failed()
 		require.Len(t, failed, 1)
