@@ -98,8 +98,8 @@ func (r *memoryRuntimeRepo) FindAndReserveJobsForCapabilities(
 	now = now.UTC()
 	until = until.UTC()
 	allowed := make(map[coreoutbox.JobCapability]struct{}, len(capabilities))
-	for _, cap := range capabilities {
-		allowed[cap] = struct{}{}
+	for _, capability := range capabilities {
+		allowed[capability] = struct{}{}
 	}
 	var claimed []models.Job
 	for i := range r.jobs {
