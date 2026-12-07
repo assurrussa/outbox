@@ -43,3 +43,12 @@ func CountRowsForTable(ctx context.Context, storage pgsql.NamedExecer, tableName
 
 	return 0, nil
 }
+
+// CountRowsForVisibleTable reads PostgreSQL's estimate for the table resolved
+// by the same search path used by the repository's statements.
+func CountRowsForVisibleTable(ctx context.Context, storage pgsql.NamedExecer, tableName string) (int64, error) {
+	var count int64
+	err := storage.ScanOne(ctx, "CountRowsForVisibleTable", &count,
+		"select coalesce(pg_stat_get_live_tuples(to_regclass($1)), 0)", tableName)
+	return count, err
+}

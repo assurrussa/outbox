@@ -13,10 +13,13 @@ import (
 	"github.com/assurrussa/outbox/shared/types"
 	"github.com/georgysavva/scany/v2/pgxscan"
 
+	backend "github.com/assurrussa/outbox/backends/pgsql"
+	"github.com/assurrussa/outbox/backends/pgsql/internal/tables"
 	pgsql "github.com/assurrussa/outbox/backends/pgsql/storage"
 )
 
 func createUniqueJob(
+	names backend.TableNames,
 	deduplicationKey string,
 	name string,
 	schemaVersion coreoutbox.SchemaVersion,
@@ -62,7 +65,7 @@ func createUniqueJob(
 	select job_id from key_row;`
 
 	storedJobID, err := scan(
-		query,
+		tables.SQL(names, query),
 		deduplicationKey,
 		jobID,
 		fingerprint,

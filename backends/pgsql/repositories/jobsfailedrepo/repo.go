@@ -10,13 +10,20 @@ import (
 )
 
 type Options struct {
-	pgsql pgsql.Client
+	pgsql  pgsql.Client
+	tables pgsql.TableNames
 }
 
 var _ coreoutbox.JobsFailedRepository = (*Repo)(nil)
 
 func NewOptions(pgsql pgsql.Client) Options {
 	return Options{pgsql: pgsql}
+}
+
+// WithTableNames selects the same layout used by migrations and the other repositories.
+func (o Options) WithTableNames(names pgsql.TableNames) Options {
+	o.tables = names
+	return o
 }
 
 type Repo struct {
@@ -37,5 +44,10 @@ func New(opts Options) (*Repo, error) {
 		return nil, errors.New("pgsql client is required")
 	}
 
+	names, err := pgsql.ResolveTableNames(opts.tables)
+	if err != nil {
+		return nil, err
+	}
+	opts.tables = names
 	return &Repo{opts}, nil
 }

@@ -20,6 +20,7 @@ import (
 
 type Config struct {
 	DSN                  string
+	Tables               pgsql.TableNames
 	Workers              int
 	IdleTime             time.Duration
 	ReserveFor           time.Duration
@@ -56,12 +57,12 @@ func Open(ctx context.Context, config Config) (*Runtime, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open outbox PostgreSQL client: %w", err)
 	}
-	jobs, err := jobsrepo.New(jobsrepo.NewOptions(client))
+	jobs, err := jobsrepo.New(jobsrepo.NewOptions(client).WithTableNames(config.Tables))
 	if err != nil {
 		_ = client.Close()
 		return nil, fmt.Errorf("create outbox jobs repository: %w", err)
 	}
-	failed, err := jobsfailedrepo.New(jobsfailedrepo.NewOptions(client))
+	failed, err := jobsfailedrepo.New(jobsfailedrepo.NewOptions(client).WithTableNames(config.Tables))
 	if err != nil {
 		_ = client.Close()
 		return nil, fmt.Errorf("create outbox failed jobs repository: %w", err)

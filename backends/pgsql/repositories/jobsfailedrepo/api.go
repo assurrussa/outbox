@@ -14,6 +14,7 @@ import (
 	"github.com/assurrussa/outbox/shared/types"
 	"github.com/georgysavva/scany/v2/pgxscan"
 
+	"github.com/assurrussa/outbox/backends/pgsql/internal/tables"
 	"github.com/assurrussa/outbox/backends/pgsql/repositories"
 	pgsql "github.com/assurrussa/outbox/backends/pgsql/storage"
 )
@@ -63,7 +64,7 @@ func (r *Repo) Create(ctx context.Context, job models.JobFailed) (types.JobID, e
 	}
 
 	builder := querybuilder.BuilderDollar().
-		Insert(tableName).
+		Insert(tables.SQL(r.tables, tableName)).
 		Suffix("RETURNING id").
 		SetMap(querybuilder.Eq{
 			"id":             job.ID,
@@ -92,7 +93,7 @@ func (r *Repo) All(ctx context.Context) ([]models.JobFailed, error) {
 
 	sqlBuilder := querybuilder.BuilderDollar().
 		Select(columns...).
-		From(tableName).
+		From(tables.SQL(r.tables, tableName)).
 		OrderBy("id desc").
 		Limit(100)
 
@@ -113,7 +114,7 @@ func (r *Repo) GetByID(ctx context.Context, id types.JobID) (models.JobFailed, e
 
 	sqlBuilder := querybuilder.BuilderDollar().
 		Select(columns...).
-		From(tableName).
+		From(tables.SQL(r.tables, tableName)).
 		Where(squirrel.Eq{"id": id}).
 		Limit(1)
 
@@ -132,7 +133,7 @@ func (r *Repo) GetByID(ctx context.Context, id types.JobID) (models.JobFailed, e
 func (r *Repo) CountLight(ctx context.Context) (int64, error) {
 	const op = "jobs_failed.repo.CountLight"
 
-	count, err := repositories.CountRowsForTable(ctx, r.pgsql.DB(), tableName)
+	count, err := repositories.CountRowsForVisibleTable(ctx, r.pgsql.DB(), tables.SQL(r.tables, tableName))
 	if err != nil {
 		return 0, fmt.Errorf("%s: CountRowsForTable: %w", op, pgsql.ErrorTransform(err))
 	}
@@ -145,7 +146,7 @@ func (r *Repo) CountExact(ctx context.Context) (int64, error) {
 
 	sqlBuilderCount := querybuilder.BuilderDollar().
 		Select("count(id) as total").
-		From(tableName)
+		From(tables.SQL(r.tables, tableName))
 
 	var count int64
 	if err := r.pgsql.DB().ScanOnex(ctx, op, &count, sqlBuilderCount); err != nil {
@@ -163,7 +164,7 @@ func (r *Repo) Delete(ctx context.Context, jobID types.JobID) (int64, error) {
 	}
 
 	sqlBuilder := querybuilder.BuilderDollar().
-		Delete(tableName).
+		Delete(tables.SQL(r.tables, tableName)).
 		Where(squirrel.Eq{"id": jobID})
 
 	result, err := r.pgsql.DB().Execx(ctx, op, sqlBuilder)

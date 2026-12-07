@@ -206,3 +206,29 @@ _ = pgmigrator.Run(ctx, db, log,
 	pgmigrator.WithDirectory("/path/to/migrations"),
 )
 ```
+
+### Custom table names
+
+The default layout remains `jobs`, `jobs_failed`,
+`outbox_job_idempotency_keys`, and `outbox_job_replays`. To install a second
+layout in the same schema, use one `pgsql.TableNames` value consistently:
+
+```go
+names := pgsql.TableNames{
+    Jobs: "media_jobs", FailedJobs: "media_jobs_failed",
+    Idempotency: "media_outbox_keys", Replays: "media_outbox_replays",
+}
+// database/sql pool, with the same single schema in search_path as the runtime.
+err := migrator.ApplyEmbeddedLayout(ctx, db, names, "media_outbox_versions")
+// Pass names to runtime.Config.Tables or to both repositories' Options.WithTableNames.
+// Explicit database/sql producers use jobsrepo.NewSQLTxPutterWithTableNames;
+// operators use replay.NewWithTableNames when creating a replayer.
+```
+
+Only portable lowercase identifiers are accepted; the migration ledger must
+be an ordinary non-reserved name. Configure distinct names and a distinct
+ledger per installation. Configure exactly one schema in the search path for
+both the runtime and the migration pool. Run migrations as a serialized deployment step.
+The configurable migrator records the layout and does not attach to existing
+unmanaged tables, rename relations, or migrate data from a different layout.
+The legacy migration and runtime entry points keep their existing defaults.
