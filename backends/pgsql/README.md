@@ -232,3 +232,10 @@ both the runtime and the migration pool. Run migrations as a serialized deployme
 The configurable migrator records the layout and does not attach to existing
 unmanaged tables, rename relations, or migrate data from a different layout.
 The legacy migration and runtime entry points keep their existing defaults.
+
+## Optional SQL observation
+
+The low-level PostgreSQL client accepts `pgsqlclient.WithQueryTracer(tracer)` at
+construction. It is disabled by default, preserves existing logging, and uses
+standard pgx tracing rather than duplicating query wrappers. See
+[tracing scope and privacy requirements](storage/pgsqlclient/TRACING.md).
