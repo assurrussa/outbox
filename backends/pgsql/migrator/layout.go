@@ -12,11 +12,12 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/pressly/goose/v3"
+
 	pgsql "github.com/assurrussa/outbox/backends/pgsql"
 	"github.com/assurrussa/outbox/backends/pgsql/internal/tables"
 	backendmigrations "github.com/assurrussa/outbox/backends/pgsql/migrations"
-	"github.com/jackc/pgx/v5"
-	"github.com/pressly/goose/v3"
 )
 
 var (

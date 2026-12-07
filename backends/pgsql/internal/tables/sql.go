@@ -1,9 +1,11 @@
 package tables
 
 import (
-	pgsql "github.com/assurrussa/outbox/backends/pgsql"
-	"github.com/jackc/pgx/v5"
 	"regexp"
+
+	"github.com/jackc/pgx/v5"
+
+	pgsql "github.com/assurrussa/outbox/backends/pgsql"
 )
 
 var token = regexp.MustCompile(`\b(jobs|jobs_failed|outbox_job_idempotency_keys|outbox_job_replays)\b`)
