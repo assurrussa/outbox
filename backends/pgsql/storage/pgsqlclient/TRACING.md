@@ -25,3 +25,11 @@ correlation and must not retain the HTTP request collector indefinitely.
 
 No public debug endpoint, production activation, migrations or new dependencies
 are introduced by this seam.
+
+## Integration verification
+
+Set `OUTBOX_PG_DSN` to a disposable loopback PostgreSQL database and run
+`go test -race -tags integration ./storage/pgsqlclient -run TestQueryTracer`
+from this backend module. The test checks that a request value reaches the
+observer, a rows query finishes when rows close, and a transaction's
+single-row query finishes on Scan.

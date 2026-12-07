@@ -15,6 +15,7 @@ import (
 	"github.com/assurrussa/outbox/shared/types"
 	"github.com/georgysavva/scany/v2/pgxscan"
 
+	"github.com/assurrussa/outbox/backends/pgsql/internal/tables"
 	"github.com/assurrussa/outbox/backends/pgsql/repositories"
 	pgsql "github.com/assurrussa/outbox/backends/pgsql/storage"
 	pgsqltx "github.com/assurrussa/outbox/backends/pgsql/storage/transaction"
@@ -82,6 +83,7 @@ func (r *Repo) CreateJobVersionedUniqueResult(
 	availableAt time.Time,
 ) (coreoutbox.UniquePutResult, error) {
 	return createUniqueJob(
+		r.tables,
 		deduplicationKey, name, schemaVersion, payload, availableAt,
 		func(query string, args ...any) (types.JobID, error) {
 			var jobID types.JobID
@@ -135,7 +137,7 @@ func (r *Repo) CreateJobVersionedUniqueBatch(
 	results := make([]coreoutbox.UniquePutResult, 0, len(items))
 	manager := pgsqltx.New(r.pgsql.DB())
 	err := manager.RunInTx(ctx, func(txCtx context.Context) error {
-		query := `
+		query := tables.SQL(r.tables, `
 		with input as (
 			select * from unnest(
 				$1::integer[], $2::text[], $3::text[], $4::integer[],
@@ -165,7 +167,7 @@ func (r *Repo) CreateJobVersionedUniqueBatch(
 		select key_rows.job_id, key_rows.job_id = input.new_job_id as created
 		from input
 		join key_rows using (deduplication_key)
-		order by input.ord;`
+		order by input.ord;`)
 
 		var rows []struct {
 			JobID   types.JobID `db:"job_id"`
@@ -215,7 +217,7 @@ func (r *Repo) PruneJobIdempotencyKeys(
 		return 0, fmt.Errorf("%s: limit must be between 1 and 10000", op)
 	}
 
-	query := `
+	query := tables.SQL(r.tables, `
 	with candidates as (
 		select registry.deduplication_key
 		from outbox_job_idempotency_keys as registry
@@ -230,7 +232,7 @@ func (r *Repo) PruneJobIdempotencyKeys(
 	)
 	delete from outbox_job_idempotency_keys as registry
 	using candidates
-	where registry.deduplication_key = candidates.deduplication_key;`
+	where registry.deduplication_key = candidates.deduplication_key;`)
 
 	result, err := r.pgsql.DB().Exec(ctx, op, query, before, limit)
 	if err != nil {
@@ -248,7 +250,7 @@ func (r *Repo) Create(ctx context.Context, job models.Job) (types.JobID, error) 
 	}
 
 	builder := querybuilder.BuilderDollar().
-		Insert(tableName).
+		Insert(tables.SQL(r.tables, tableName)).
 		Suffix("RETURNING id").
 		SetMap(querybuilder.Eq{
 			"id":                job.ID,
@@ -318,7 +320,7 @@ func (r *Repo) FindAndReserveJobsForCapabilityBounded(
 		return nil, fmt.Errorf("%s: invalid capability: %w", op, err)
 	}
 
-	query := `
+	query := tables.SQL(r.tables, `
 	with candidates as (
 		select
 			j.id,
@@ -364,7 +366,7 @@ func (r *Repo) FindAndReserveJobsForCapabilityBounded(
 			j.created_at
 	)
 	select * from updated
-	order by available_at, created_at, id;`
+	order by available_at, created_at, id;`)
 
 	args := []any{
 		now.UTC(),
@@ -415,7 +417,7 @@ func (r *Repo) findAndReserveJobs(
 	}
 	args = append(args, names, versions)
 
-	query := `
+	query := tables.SQL(r.tables, `
 	with requested(name, schema_version) as (
 		select * from unnest($5::text[], $6::integer[])
 	), candidates as (
@@ -449,7 +451,7 @@ func (r *Repo) findAndReserveJobs(
 			j.created_at
 	)
 	select * from updated
-	order by available_at, created_at, id;`
+	order by available_at, created_at, id;`)
 
 	var jobs []models.Job
 	if err := r.pgsql.DB().ScanAll(ctx, op, &jobs, query, args...); err != nil {
@@ -475,11 +477,11 @@ func (r *Repo) ExtendJobLeases(
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", op, err)
 	}
-	query := `update jobs
+	query := tables.SQL(r.tables, `update jobs
 		set reserved_at = $4
 		where id = any($1::uuid[])
 			and lease_token = $2
-			and reserved_at > $3;`
+			and reserved_at > $3;`)
 	result, err := r.pgsql.DB().Exec(ctx, op, query, ids, leaseToken, now.UTC(), until.UTC())
 	if err != nil {
 		return 0, fmt.Errorf("%s: extend leases: %w", op, pgsql.ErrorTransform(err))
@@ -500,14 +502,14 @@ func (r *Repo) ReleaseUnstartedJobsWithLease(
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", op, err)
 	}
-	query := `update jobs
+	query := tables.SQL(r.tables, `update jobs
 		set attempts = attempts - 1,
 			reserved_at = null,
 			lease_token = $4
 		where id = any($1::uuid[])
 			and lease_token = $2
 			and reserved_at > $3
-			and attempts > 0;`
+			and attempts > 0;`)
 	result, err := r.pgsql.DB().Exec(
 		ctx,
 		op,
@@ -571,7 +573,7 @@ func (r *Repo) ApplyBatchJobOutcomes(
 		}
 	}
 
-	query := `
+	query := tables.SQL(r.tables, `
 	with input as (
 		select * from unnest(
 			$1::uuid[], $2::smallint[], $3::timestamptz[]
@@ -597,7 +599,7 @@ func (r *Repo) ApplyBatchJobOutcomes(
 		where j.id = owned.id and owned.kind in ($10, $8) and j.attempts > 0
 		returning j.id
 	)
-	select (select count(*) from deleted) + (select count(*) from updated);`
+	select (select count(*) from deleted) + (select count(*) from updated);`)
 
 	var affected int64
 	manager := pgsqltx.New(r.pgsql.DB())
@@ -705,7 +707,7 @@ func (r *Repo) DeleteJobWithLease(
 	}
 
 	sqlBuilder := querybuilder.BuilderDollar().
-		Delete(tableName).
+		Delete(tables.SQL(r.tables, tableName)).
 		Where(squirrel.Eq{"id": jobID, columnLeaseToken: leaseToken}).
 		Where(squirrel.Gt{columnReservedAt: now})
 
@@ -734,7 +736,7 @@ func (r *Repo) RescheduleJobWithLease(
 	}
 
 	sqlBuilder := querybuilder.BuilderDollar().
-		Update(tableName).
+		Update(tables.SQL(r.tables, tableName)).
 		Set(columnAvailableAt, availableAt.UTC()).
 		Set(columnReservedAt, nil).
 		Set(columnLeaseToken, types.LeaseTokenNil).
@@ -758,7 +760,7 @@ func (r *Repo) GetByID(ctx context.Context, id types.JobID) (models.Job, error) 
 
 	sqlBuilder := querybuilder.BuilderDollar().
 		Select(columns...).
-		From(tableName).
+		From(tables.SQL(r.tables, tableName)).
 		Where(squirrel.Eq{"id": id}).
 		Limit(1)
 
@@ -779,7 +781,7 @@ func (r *Repo) All(ctx context.Context) ([]models.Job, error) {
 
 	sqlBuilder := querybuilder.BuilderDollar().
 		Select(columns...).
-		From(tableName).
+		From(tables.SQL(r.tables, tableName)).
 		OrderBy("id desc").
 		Limit(100)
 
@@ -794,7 +796,7 @@ func (r *Repo) All(ctx context.Context) ([]models.Job, error) {
 func (r *Repo) CountLight(ctx context.Context) (int64, error) {
 	const op = "jobs.repo.CountLight"
 
-	count, err := repositories.CountRowsForTable(ctx, r.pgsql.DB(), tableName)
+	count, err := repositories.CountRowsForVisibleTable(ctx, r.pgsql.DB(), tables.SQL(r.tables, tableName))
 	if err != nil {
 		return 0, fmt.Errorf("%s: CountRowsForTable: %w", op, pgsql.ErrorTransform(err))
 	}
@@ -813,7 +815,7 @@ func (r *Repo) GetQueueStats(
 	const op = "jobs.repo.GetQueueStats"
 
 	observedAt = observedAt.UTC()
-	query := `select
+	query := tables.SQL(r.tables, `select
 		name,
 		coalesce(schema_version, 1) as schema_version,
 		count(*) as total,
@@ -831,7 +833,7 @@ func (r *Repo) GetQueueStats(
 		) as oldest_available_at
 	from jobs
 	group by name, coalesce(schema_version, 1)
-	order by name, schema_version;`
+	order by name, schema_version;`)
 	type capabilityStatsRow struct {
 		Name              string                   `db:"name"`
 		SchemaVersion     coreoutbox.SchemaVersion `db:"schema_version"`

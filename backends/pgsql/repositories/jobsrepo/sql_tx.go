@@ -9,6 +9,8 @@ import (
 
 	coreoutbox "github.com/assurrussa/outbox/outbox"
 	"github.com/assurrussa/outbox/shared/types"
+
+	pgsql "github.com/assurrussa/outbox/backends/pgsql"
 )
 
 var _ coreoutbox.UniqueVersionedPutter = (*SQLTxPutter)(nil)
@@ -17,7 +19,8 @@ var _ coreoutbox.UniqueVersionedPutter = (*SQLTxPutter)(nil)
 // transaction. It has no pool, fallback connection or transaction manager.
 // The zero value is not usable; construct it with NewSQLTxPutter.
 type SQLTxPutter struct {
-	tx *sql.Tx
+	tx     *sql.Tx
+	tables pgsql.TableNames
 }
 
 // NewSQLTxPutter binds a producer to an existing PostgreSQL transaction.
@@ -27,10 +30,19 @@ type SQLTxPutter struct {
 // A non-nil transaction's driver and state are checked by PostgreSQL and
 // database/sql when PutVersionedUnique executes.
 func NewSQLTxPutter(tx *sql.Tx) (*SQLTxPutter, error) {
+	return NewSQLTxPutterWithTableNames(tx, pgsql.TableNames{})
+}
+
+// NewSQLTxPutterWithTableNames binds a caller transaction to a configured layout.
+func NewSQLTxPutterWithTableNames(tx *sql.Tx, names pgsql.TableNames) (*SQLTxPutter, error) {
 	if tx == nil {
 		return nil, errors.New("outbox PostgreSQL transaction is required")
 	}
-	return &SQLTxPutter{tx: tx}, nil
+	names, err := pgsql.ResolveTableNames(names)
+	if err != nil {
+		return nil, err
+	}
+	return &SQLTxPutter{tx: tx, tables: names}, nil
 }
 
 // PutVersionedUnique stages one immutable identity using the same SQL and
@@ -52,6 +64,7 @@ func (p *SQLTxPutter) PutVersionedUnique(
 		return coreoutbox.UniquePutResult{}, errors.New("outbox PostgreSQL transaction is required")
 	}
 	result, err := createUniqueJob(
+		p.tables,
 		deduplicationKey, name, schemaVersion, payload, availableAt,
 		func(query string, args ...any) (types.JobID, error) {
 			var jobID types.JobID
